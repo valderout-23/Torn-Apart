@@ -1,0 +1,8 @@
+{
+  "appId": "com.tornapart.game",
+  "appName": "Torn Apart",
+  "webDir": "www",
+  "backgroundColor": "#000000",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
+}
