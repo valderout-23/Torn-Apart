@@ -4,7 +4,7 @@ set -e
 npm install
 [ -d android ] || npx cap add android
 M=android/app/src/main/AndroidManifest.xml
-grep -q screenOrientation "$M" || sed -i 's|<activity|<activity android:screenOrientation="sensorLandscape" android:configChanges="orientation\|keyboardHidden\|keyboard\|screenSize\|locale\|smallestScreenSize\|screenLayout\|uiMode\|navigation"|' "$M"
+grep -q screenOrientation "$M" || sed -i '0,/<activity/s//<activity android:screenOrientation="sensorLandscape"/' "$M"
 # immersive fullscreen + keep screen on, applied in MainActivity
 J=$(find android/app/src/main/java -name MainActivity.java)
 if ! grep -q SYSTEM_UI "$J"; then
