@@ -1,6 +1,6 @@
 /* Torn Apart service worker: app shell + CDN libraries cached for offline play.
    Bump VERSION when you replace index.html so installed copies update. */
-const VERSION = 'torn-apart-v36';
+const VERSION = 'torn-apart-v37';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'];
 const T = 'https://cdn.jsdelivr.net/npm/three@0.160.0/';
 const CDN = [
