@@ -4472,6 +4472,7 @@ function resultBlock(R) {
 }
 function gfxButtons() {
   touchButton();
+  { const mb = btn('', () => { toggleMusic(); mb.textContent = 'Music: ' + (musicOn ? 'On' : 'Off') + '  ▸'; }); mb.textContent = 'Music: ' + (musicOn ? 'On' : 'Off') + '  ▸'; }
   const NM = { auto: 'Auto', high: 'High', med: 'Medium', low: 'Low' }, ORD = ['auto', 'high', 'med', 'low'];
   const save = () => { try { localStorage.setItem(GFX_KEY, JSON.stringify({ q: GFX.sel, cap: GFX.cap })); } catch (e) {} };
   const b1 = btn('', () => { GFX.sel = ORD[(ORD.indexOf(GFX.sel) + 1) % ORD.length]; save(); setGfxStep(0); gov.lock = 0; set(); }), b2 = btn('', () => { GFX.cap = GFX.cap ? 0 : 60; save(); set(); });
@@ -4815,9 +4816,9 @@ function musicDuck(on) { musicDuckOn = on; musicVol(); }
 function startMusic() {
   if (!AC || music) return;
   music = makeMusic(AC, master); musicCur = MUSIC_START; music.setTrack(musicCur);
-  setInterval(() => music.tick(), 140); musicVol(); announceTrack();
+  setInterval(() => { if (musicOn) music.tick(); }, 140); musicVol(); announceTrack();
 }
-function toggleMusic() { musicOn = !musicOn; try { localStorage.setItem('ember_music', musicOn ? '1' : '0'); } catch (e) {} musicVol(); announceTrack(musicOn ? undefined : '♪ music off'); }
+function toggleMusic() { musicOn = !musicOn; if (musicOn && music) music.setTrack(musicCur); try { localStorage.setItem('ember_music', musicOn ? '1' : '0'); } catch (e) {} musicVol(); announceTrack(musicOn ? undefined : '♪ music off'); }
 function nextTrack() { if (!music) return; musicCur = (musicCur + 1) % MUSIC_TRACKS.length; music.setTrack(musicCur); announceTrack(); }
 ['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { initAudio(); if (AC && AC.state === 'suspended') AC.resume(); }, { once: true, capture: true }));
 
@@ -6252,7 +6253,7 @@ function netClientMsg(m) {
       for (const [id, type, kind, x, z] of m.dp || []) if (!pickups.some(p => p.id === id)) spawnPickup(type, x, z, kind, true, id);
       break; }
     case 'pl': for (const a of m.l) { const idx = a[0]; if (idx === NET.idx) continue; let pr = NET.peers.get(idx); if (!pr) NET.peers.set(idx, pr = netNewPeer(idx)); pr.on = true; pr.pos.x = a[1]; pr.pos.y = a[2]; pr.pos.z = a[3]; pr.yaw = a[4]; pr.hp = a[5]; pr.maxHp = a[6]; pr.dead = !!a[7]; pr.hero = a[8]; pr.moving = !!a[9]; pr.atk = !!a[10]; pr.kills = a[11]; pr.has = true; } break;
-    case 'e': for (const a of m.k) { const e = enemyById(a[0]); if (!e || e.dead) continue; e.net = { x: a[1], y: a[2], z: a[3], ry: a[4] }; e.hp = a[5]; e.aggro = !!(a[6] & 1);
+    case 'e': for (const a of m.k) { const e = enemyById(a[0]); if (!e || e.dead) continue; e.net = { x: a[1], y: a[2], z: a[3], ry: a[4], h: a[7] }; e.hp = a[5]; e.aggro = !!(a[6] & 1);
       if (!e.netInit) { e.netInit = true; e.group.position.set(a[1], a[2], a[3]); e.group.rotation.y = a[4]; }
       if (a[6] & 2) { e.netFz = true; if (!(e.frozenT > 0)) freezeEnemy(e); } else if (e.netFz) { e.netFz = false; if (e.frozenT > 0) thaw(e, true); } } break;
     case 'dd': for (const id of m.ids) netKilled(id, -1, true); break;
@@ -6279,7 +6280,8 @@ function netSt(e, o) { netSend(NET.hostConn, Object.assign({ t: 'st', id: e.id }
 function netPuppet(e, dt) {
   e.group.scale.setScalar(THREE.MathUtils.damp(e.group.scale.x, e.scale, 12, dt));
   const n = e.net;
-  if (n) { const k = 1 - Math.exp(-dt * 14), p = e.group.position; p.x += (n.x - p.x) * k; p.y += (n.y - p.y) * k; p.z += (n.z - p.z) * k; let d = n.ry - e.group.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); e.group.rotation.y += d * k; }
+  if (n) { const k = 1 - Math.exp(-dt * 14), p = e.group.position; p.x += (n.x - p.x) * k; if (n.h === undefined) p.y += (n.y - p.y) * k; p.z += (n.z - p.z) * k; let d = n.ry - e.group.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); e.group.rotation.y += d * k; }
+  if (!n || n.h !== undefined) { const p = e.group.position, gnd = e.cfg.floating ? groundAt(p.x, p.z) : groundUnder(p.x, p.z, .4); e.gy = e.gy === undefined ? gnd : THREE.MathUtils.damp(e.gy, gnd, 16, dt); p.y = e.gy + (n ? n.h : e.cfg.floating || 0); }   // sit on this machine's own floor, whatever the host's height was
   if (e.frozenT > 0) { e.frozenT -= dt; if (e.frozenT <= 0) thaw(e, true); } else animSprite(e);
 }
 
@@ -6361,7 +6363,7 @@ function netTick(dt) {
   }
   if (NET.host && NET.t10 >= .1) {
     NET.t10 = 0;
-    const k = []; for (const e of enemies) if (!e.dead) k.push([e.id, +e.group.position.x.toFixed(2), +e.group.position.y.toFixed(2), +e.group.position.z.toFixed(2), +e.group.rotation.y.toFixed(2), Math.round(e.hp), (e.aggro ? 1 : 0) | (e.frozenT > 0 ? 2 : 0)]);
+    const k = []; for (const e of enemies) if (!e.dead) k.push([e.id, +e.group.position.x.toFixed(2), +e.group.position.y.toFixed(2), +e.group.position.z.toFixed(2), +e.group.rotation.y.toFixed(2), Math.round(e.hp), (e.aggro ? 1 : 0) | (e.frozenT > 0 ? 2 : 0), +(e.group.position.y - (e.gy || 0)).toFixed(2)]);
     if (k.length) netBc({ t: 'e', k });
   }
   if (NET.host && NET.tDd >= 2) { NET.tDd = 0; netBc({ t: 'dd', ids: [...killedSet] }); }
