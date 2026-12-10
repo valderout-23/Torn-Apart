@@ -6152,7 +6152,7 @@ function netLevelClient(tries) {
   peer.on('open', () => {
     const c = NET.hostConn = peer.connect(NET_PFX + NET.code, { reliable: true });
     const to = setTimeout(() => { if (!c.open) retry('Could not reach the host.'); }, 10000);
-    c.on('open', () => { clearTimeout(to); if (done) return; done = true; NET.connected = true; netSend(c, { t: 'hello', uid: NET.uid }); });
+    c.on('open', () => { clearTimeout(to); if (done) return; done = true; NET.connected = true; netSend(c, { t: 'hello', uid: NET.uid, v: BUILD, wh: WORLD_HASH }); });
     c.on('data', netClientMsg);
     c.on('close', () => { if (NET.connected && !NET.going) netLost('The host left the game.'); });
   });
@@ -6170,9 +6170,10 @@ const enemyById = id => { for (const e of enemies) if (e.id === id) return e; re
 const slotsScore = () => { const l = []; for (let i = 0; i < NPL; i++) { const S = slotState(i); l.push([NET.slots[i], S.kills, S.dDeaths]); } return l; };
 function netSyncFor(c) {
   netSend(c, {
-    t: 'sync', sw: sw.on ? 1 : 0, dr: locks.doors.map((d, i) => d.state ? i : -1).filter(i => i >= 0), sec: secret && secret.open ? 1 : 0, keys: [...haveKeys],
+    t: 'sync', v: BUILD, wh: WORLD_HASH, sw: sw.on ? 1 : 0, dr: locks.doors.map((d, i) => d.state ? i : -1).filter(i => i >= 0), sec: secret && secret.open ? 1 : 0, keys: [...haveKeys],
     dead: [...killedSet], sp: NET.spawned, ids: pickups.filter(p => !p.collected && p.id < 1e6).map(p => p.id),
     dml: NET.dm ? dm.left : undefined, sc: NET.dm ? slotsScore() : undefined,
+    kp: pickups.filter(p => !p.collected && p.kind === 'key').map(p => [p.id, p.type, +p.group.position.x.toFixed(2), +p.group.position.z.toFixed(2)]),
     dp: pickups.filter(p => !p.collected && p.id >= 1e6).map(p => [p.id, p.type, p.kind, p.group.position.x, p.group.position.z]),
   });
 }
@@ -6220,7 +6221,7 @@ function netHostMsg(c, m) {
     const idx = NET.roster[m.uid]; if (idx === undefined) { netSend(c, { t: 'full' }); return; }
     const old = NET.conns.get(idx); if (old && old !== c) { old.idx = undefined; try { old.close(); } catch (e) {} }
     c.idx = idx; NET.conns.set(idx, c); let pr = NET.peers.get(idx); if (!pr) NET.peers.set(idx, pr = netNewPeer(idx)); pr.on = true;
-    netSyncFor(c); showToast('P' + (idx + 1) + ' joined'); return;
+    netSyncFor(c); showToast('P' + (idx + 1) + ' joined'); if (m.v !== BUILD || (m.wh && m.wh !== WORLD_HASH)) netMismatch('P' + (idx + 1), m.v || 'older', m.wh); return;
   }
   const idx = c.idx; if (idx === undefined) return; const pr = NET.peers.get(idx);
   if (m.t === 'dh') { if (m.to === 0) netApply(m); else netSend(NET.conns.get(m.to), m); return; }
@@ -6243,10 +6244,12 @@ function netClientMsg(m) {
     case 'full': netLost('This game is already underway without you.'); break;
     case 'dh': netApply(m); break;
     case 'sync': {
+      if (m.v !== BUILD || (m.wh && m.wh !== WORLD_HASH)) netMismatch('The host', m.v || 'older', m.wh);
       if (NET.dm && m.dml !== undefined) dm.left = m.dml;
       if (NET.dm) for (const [ix, k, d] of m.sc || []) { const sl = slotOfIdx(ix); if (sl >= 0 && sl !== 0) { const S = slotState(sl); S.kills = k; S.dDeaths = d; } else if (sl === 0) { player.kills = k; player.dDeaths = d; } }
       if (m.sec) netApply({ t: 'sec' }); if (m.sw) netApply({ t: 'sw' }); for (const i of m.dr || []) netApply({ t: 'dr', i });
       for (const k of m.keys || []) if (!haveKeys.has(k)) { haveKeys.add(k); } refreshKeyHud();
+      for (const [id, type, x, z] of m.kp || []) { const q = pickups.find(p => p.id === id); if (q) { q.group.position.x = x; q.group.position.z = z; } else spawnPickup(type, x, z, 'key', true, id); }   // key cards always sit where the host has them
       for (const s of m.sp || []) netApplySpawn(s);
       for (const id of m.dead || []) netKilled(id, -1, true);
       const have = new Set(m.ids || []); for (const p of [...pickups]) if (p.id < 1e6 && p.kind !== 'weapon' && !have.has(p.id)) netPkRemove(p.id);
@@ -6373,6 +6376,28 @@ function netTick(dt) {
 
 
 if (NET.on) Math.random = _rr;                  // the level is built; from here on randomness is each machine's own
+/* version + world check: if the two devices run different builds they generate different levels (secrets, key cards, floor heights drift apart) */
+const BUILD = 'w36';
+function netWorldHash() {
+  let h = 2166136261 >>> 0; const mix = v => { h ^= (Math.round(v * 10) | 0); h = Math.imul(h, 16777619) >>> 0; }, mixS = t => { for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } };
+  try {
+    mix(LEVEL); mix(SEED); for (const a of [grid, FH, RPD, RPL, RPH]) for (let i = 0; i < a.length; i++) mix(a[i] || 0);
+    if (secret) { mix(secret.ri); mix(secret.x); mix(secret.z); }
+    for (const d of locks.doors) mixS(d.color + d.x + ',' + d.z);
+    for (const p of pickups) if (p.id < 1e6) mixS(p.id + p.type + p.kind + Math.round(p.group.position.x * 10) + ',' + Math.round(p.group.position.z * 10));
+    for (const e of enemies) mixS(e.id + e.type);
+    for (const b of xbarrels) mixS(b.kind + Math.round(b.x * 10) + ',' + Math.round(b.z * 10));
+  } catch (e) {}
+  return h.toString(36);
+}
+function netWorldParts() { const o = {}, r = x => Math.round(x * 10) / 10; try { o.sec = secret ? [secret.ri, r(secret.x), r(secret.z)].join() : ''; o.doors = locks.doors.map(d => d.color + d.x + ',' + d.z).join('|'); o.pk = pickups.filter(p => p.id < 1e6).map(p => p.id + p.type + p.kind + r(p.group.position.x) + ',' + r(p.group.position.z)).join('|'); o.en = enemies.map(e => e.id + e.type + r(e.group.position.x) + ',' + r(e.group.position.z)).join('|'); o.bar = xbarrels.map(b => b.kind + r(b.x) + ',' + r(b.z)).join('|'); let a = 0; for (let i = 0; i < FH.length; i++) a += (FH[i] || 0) * (i % 97 + 1) + (RPD[i] || 0) * (i % 89 + 1) + (grid[i] || 0) * (i % 83 + 1); o.terr = a; } catch (e) {} return o; }
+const WORLD_HASH = NET.on ? netWorldHash() : '', WORLD_PARTS = netWorldParts();
+{ const v = document.createElement('div'); v.style.cssText = 'position:absolute;left:8px;bottom:6px;font:10px monospace;color:rgba(255,255,255,.4);pointer-events:none'; v.textContent = 'build ' + BUILD + (NET.on ? ' · world ' + WORLD_HASH : ''); document.getElementById('overlay').appendChild(v); }
+function netMismatch(who, v, wh) {
+  const d = document.createElement('div'); d.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:30;max-width:min(560px,92vw);padding:10px 14px;background:rgba(90,10,10,.94);border:2px solid #ff6a50;color:#ffe0d0;font:600 13px/1.4 'Cinzel',Georgia,serif;text-align:center;border-radius:6px;pointer-events:none";
+  d.textContent = (v !== BUILD ? who + ' is on game build ' + v + ', you are on ' + BUILD + '. ' : 'Your level differs from ' + who + "'s (" + wh + ' vs ' + WORLD_HASH + '). ') + 'Monsters, secret walls, key cards and floor heights will not line up. Install the same build on every device.';
+  document.body.appendChild(d); setTimeout(() => d.remove(), 45000);
+}
 camera.position.set(player.pos.x, player.pos.y + 1.68, player.pos.z);
 camera.rotation.set(pitch, yaw, 0);
 document.addEventListener('padstart', () => { if (!paused && !(DM && dm.over)) { showMenu('pause'); if (document.pointerLockElement) document.exitPointerLock(); } });   // gamepad Start = pause
